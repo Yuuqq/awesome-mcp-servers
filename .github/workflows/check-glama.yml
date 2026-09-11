@@ -4,6 +4,10 @@ on:
   pull_request_target:
     types: [opened, edited, synchronize, closed]
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
   pull-requests: write
@@ -16,14 +20,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Post welcome comment
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
             const { owner, repo } = context.repo;
             const pr_number = context.payload.pull_request.number;
+
+            // Sanitize PR inputs for markdown injection
+            const sanitize = (str) => (str || '').replace(/([`<>[\]])/g, '');
             const marker = '<!-- welcome-comment -->';
 
-            const { data: comments } = await github.rest.issues.listComments({
+            const comments = await github.paginate(github.rest.issues.listComments, {
               owner,
               repo,
               issue_number: pr_number,
@@ -49,17 +56,21 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout base branch
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.2.0
         with:
           ref: ${{ github.event.pull_request.base.ref }}
+          persist-credentials: false
 
       - name: Validate PR submission
-        uses: actions/github-script@v7
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
         with:
           script: |
             const fs = require('fs');
             const { owner, repo } = context.repo;
             const pr_number = context.payload.pull_request.number;
+
+            // Sanitize PR inputs for markdown injection
+            const sanitize = (str) => (str || '').replace(/([`<>[\]])/g, '');
 
             // Read existing README to check for duplicates
             const readme = fs.readFileSync('README.md', 'utf8');
@@ -70,7 +81,7 @@ jobs:
             }
 
             // Get the PR diff
-            const { data: files } = await github.rest.pulls.listFiles({
+            const files = await github.paginate(github.rest.pulls.listFiles, {
               owner,
               repo,
               pull_number: pr_number,
@@ -223,7 +234,7 @@ jobs:
             }
 
             // Post comments for issues, avoiding duplicates
-            const { data: comments } = await github.rest.issues.listComments({
+            const comments = await github.paginate(github.rest.issues.listComments, {
               owner,
               repo,
               issue_number: pr_number,
@@ -231,7 +242,7 @@ jobs:
             });
 
             // Glama missing comment
-            if (!hasGlama) {
+            if (newAddedLines.length > 0 && !hasGlama) {
               const marker = '<!-- glama-check -->';
               if (!comments.some(c => c.body.includes(marker))) {
                 await github.rest.issues.createComment({
@@ -282,15 +293,16 @@ jobs:
                 }
 
                 if (glamaServerPath) {
+                  const safeServerPath = sanitize(glamaServerPath);
                   await github.rest.issues.createComment({
                     owner,
                     repo,
                     issue_number: pr_number,
                     body: `${marker}\nThank you for adding the Glama badge!
 
-            Please make sure the server has been evaluated by Glama and has a [quality score](https://glama.ai/mcp/servers/${glamaServerPath}/score):
+            Please make sure the server has been evaluated by Glama and has a [quality score](https://glama.ai/mcp/servers/${safeServerPath}/score):
 
-            [![${glamaServerPath} MCP server](https://glama.ai/mcp/servers/${glamaServerPath}/badges/score.svg)](https://glama.ai/mcp/servers/${glamaServerPath})
+            [![${safeServerPath} MCP server](https://glama.ai/mcp/servers/${safeServerPath}/badges/score.svg)](https://glama.ai/mcp/servers/${safeServerPath})
 
             If you need any assistance, feel free to ask questions here or on [Discord](https://glama.ai/discord).`
                   });
@@ -338,7 +350,7 @@ jobs:
             if (!noDuplicates) {
               const marker = '<!-- duplicate-check -->';
               if (!comments.some(c => c.body.includes(marker))) {
-                const dupes = duplicateUrls.map(u => `- ${u}`).join('\n');
+                const dupes = duplicateUrls.map(u => `- ${sanitize(u)}`).join('\n');
                 await github.rest.issues.createComment({
                   owner,
                   repo,
@@ -356,7 +368,7 @@ jobs:
             if (!allGithub) {
               const marker = '<!-- url-check -->';
               if (!comments.some(c => c.body.includes(marker))) {
-                const urls = nonGithubUrls.map(u => `- ${u}`).join('\n');
+                const urls = nonGithubUrls.map(u => `- ${sanitize(u)}`).join('\n');
                 await github.rest.issues.createComment({
                   owner,
                   repo,
@@ -375,7 +387,7 @@ jobs:
               const marker = '<!-- name-check -->';
               if (!comments.some(c => c.body.includes(marker))) {
                 const examples = badNameLines.map(
-                  b => `- \`${b.linkText}\` should be \`${b.expectedName}\``
+                  b => `- \`${sanitize(b.linkText)}\` should be \`${sanitize(b.expectedName)}\``
                 ).join('\n');
 
                 await github.rest.issues.createComment({
